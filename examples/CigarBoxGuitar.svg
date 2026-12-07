@@ -30,8 +30,9 @@ optional fret marking template.
 * Sound holes (`soundhole_style`): `none`, `round` (one hole centred in the
   wider free area beside the neck), `two_round` (one on each side of the
   neck), `f_holes` (simple stylised approximation, length 2 x diameter),
-  `true_f_holes` (violin / archtop style f-holes with round eyes, pointed
-  wings and the two nicks, 3.5 x diameter long, upper eyes towards the neck)
+  `true_f_holes` (calligraphic violin / archtop style f-holes: one bold
+  S-stroke with a round ball at each end and two small spurs in the middle,
+  3.5 x diameter long, upper balls towards the neck)
   or `slots` (rounded slots, 1.6 x diameter long). `soundhole_diameter` is the size reference for
   all styles. Holes keep 5 mm away from the neck and the walls. **If they do
   not fit, an error is raised** (nothing is silently shrunk) - reduce the
@@ -105,8 +106,9 @@ optional fret marking template.
 * Sound holes (`soundhole_style`): `none`, `round` (one hole centred in the
   wider free area beside the neck), `two_round` (one on each side of the
   neck), `f_holes` (simple stylised approximation, length 2 x diameter),
-  `true_f_holes` (violin / archtop style f-holes with round eyes, pointed
-  wings and the two nicks, 3.5 x diameter long, upper eyes towards the neck)
+  `true_f_holes` (calligraphic violin / archtop style f-holes: one bold
+  S-stroke with a round ball at each end and two small spurs in the middle,
+  3.5 x diameter long, upper balls towards the neck)
   or `slots` (rounded slots, 1.6 x diameter long). `soundhole_diameter` is the size reference for
   all styles. Holes keep 5 mm away from the neck and the walls. **If they do
   not fit, an error is raised** (nothing is silently shrunk) - reduce the

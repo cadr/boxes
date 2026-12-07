@@ -40,110 +40,75 @@ def _cubic(p0, p1, p2, p3, n):
     return pts
 
 
+def _quad(p0, p1, p2, n):
+    """n + 1 points of a quadratic Bezier curve."""
+    return [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+             (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1])
+            for t in (i / n for i in range(n + 1))]
+
+
 @lru_cache(maxsize=1)
 def true_f_outline():
-    """Outline of a violin style f-hole as one closed polygon.
+    """Outline of a calligraphic violin / archtop f-hole as one closed polygon.
 
-    Unit coordinates: u runs along the hole from the upper (headstock side)
-    end at about 0 to the lower end at about 1, v is across it, positive =
-    away from the neck. The polygon is not centred; use its bounds.
+    The hole is one bold integral-sign stroke: thick in the middle, thinner
+    towards both ends, curling over at each end into a round ball (upper
+    ball towards the neck, lower ball away from it), with two small pointed
+    spurs sticking out sideways in the middle like the crossbar of an "f".
 
-    Construction (all curves are cubic Beziers, sampled into points):
+    Returned in unit coordinates: u runs along the hole from the upper
+    (headstock side) end at 0 to the lower end at 1, v is across it,
+    positive = away from the neck. Use the bounds to centre it.
 
-    * the stem is a lens around an S-shaped centre line, pointed at both ends
-      (the wing tips) and widest in the middle, where a small V-shaped nick
-      is cut into each side;
-    * the upper eye (closer to the neck) and the lower eye (away from the
-      neck) are circles joined to the stem by a narrow neck that peels off
-      the stem edge, leaving the pointed wooden "wing" between neck and stem
-      tip. Upper end: eye on the inner side; lower end: eye on the outer side.
-
-    The contour runs clockwise: outer stem edge from the upper tip to the
-    lower neck, around the lower eye, to the lower tip, inner stem edge back
-    to the upper neck, around the upper eye, back to the upper tip.
+    Construction: the upper half is designed in a drawing frame (x right =
+    towards the neck, y down = towards the tail, about 1000 units long): a
+    centre line of two cubic Beziers from the upper ball to the centre M,
+    offset by a smoothly varying half width, plus the ball (a circle) and one
+    spur (two quadratic Beziers). The lower half is the upper half rotated
+    by 180 degrees about M, so the stroke is point symmetric like an
+    integral sign. The union is smoothed slightly (round inner corners,
+    tiny tip radius so the spur points survive the laser).
     """
-    st = ((0.03, 0.018), (0.33, 0.12), (0.62, -0.08), (0.97, 0.03))
-    hmax, pw = 0.04, 0.9            # stem half width, end sharpness
-    tj, ts = 0.16, 0.09             # neck leaves / rejoins the stem at t
-    beta = math.radians(50)         # angle of the wooden wing tip
-    upper = ((0.05, -0.052), 0.038, 0.30)   # eye centre, radius, half angle
-    lower = ((0.95, 0.098), 0.045, 0.28)    # of the neck at the eye
-    k1, k2 = 0.065, 0.035           # Bezier handle lengths of the necks
-    nick_w, nick_d = 0.01, 0.014    # nick half width (in t) and depth
+    from shapely.affinity import rotate
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
 
-    def C(t):
-        s = 1 - t
-        return tuple(s ** 3 * st[0][i] + 3 * s * s * t * st[1][i]
-                     + 3 * s * t * t * st[2][i] + t ** 3 * st[3][i] for i in (0, 1))
+    M = (192.0, 546.0)                       # centre of the stroke
+    ball, ball_r = (205.0, 96.0), 48.0       # upper ball
+    segs = (((200, 88), (155, 50), (102, 105), (99, 200)),   # hook
+            ((99, 200), (96, 300), (160, 470), M))           # stem
+    spur = ((200, 488), (236, 524), (284, 518), (250, 532), (226, 555))
 
-    def T(t):
-        s = 1 - t
-        d = [3 * s * s * (st[1][i] - st[0][i]) + 6 * s * t * (st[2][i] - st[1][i])
-             + 3 * t * t * (st[3][i] - st[2][i]) for i in (0, 1)]
-        l = math.hypot(*d)
-        return d[0] / l, d[1] / l
+    def half_width(s):  # s = 0 at the ball, 1 at M
+        return 26 + 7 * s - 12 * math.exp(-((s - 0.3) / 0.18) ** 2)
 
-    def edge(t, side, extra=0.0):  # side +1 = outer, -1 = inner
-        (x, y), (tx, ty) = C(t), T(t)
-        w = (hmax * math.sin(math.pi * t) ** pw + extra) * side
-        return x - ty * w, y + tx * w
+    centre = [segs[0][0]]
+    for seg in segs:
+        centre += _cubic(*seg, 60)
+    dist = [0.0]
+    for a, b in zip(centre, centre[1:]):
+        dist.append(dist[-1] + math.dist(a, b))
+    left, right = [], []
+    for i, (x, y) in enumerate(centre):
+        a, b = centre[max(i - 1, 0)], centre[min(i + 1, len(centre) - 1)]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        l = math.hypot(dx, dy)
+        w = half_width(dist[i] / dist[-1])
+        left.append((x - dy / l * w, y + dx / l * w))
+        right.append((x + dy / l * w, y - dx / l * w))
+    band = Polygon(left + right[::-1]).buffer(0)
+    spur_poly = Polygon(_quad(*spur[:3], 20) + _quad(*spur[2:], 20)[1:]).buffer(0)
+    half = unary_union([band, Point(ball).buffer(ball_r, 64), spur_poly,
+                        Point(M).buffer(half_width(1.0), 32)])
+    poly = unary_union([half, rotate(half, 180, origin=M)])
+    poly = poly.buffer(10, 32).buffer(-10, 32)      # round inner corners
+    poly = poly.buffer(-2.5, 16).buffer(2.5, 16)    # tiny tip radius
 
-    def run(t0, t1, side):
-        n = max(2, int(abs(t1 - t0) * 300))
-        return [edge(t0 + (t1 - t0) * i / n, side) for i in range(1, n + 1)]
-
-    def add(a, b, k=1.0):
-        return a[0] + k * b[0], a[1] + k * b[1]
-
-    def eye(start, start_dir, end, end_dir, centre, r, delta):
-        """Neck from the stem at start to the eye, clockwise round the eye
-        (the long way), neck back to the stem at end."""
-        cx, cy = centre
-        phi = math.atan2((start[1] + end[1]) / 2 - cy, (start[0] + end[0]) / 2 - cx)
-        a_in, a_out = phi - delta, phi + delta - 2 * math.pi
-        p_in = (cx + r * math.cos(a_in), cy + r * math.sin(a_in))
-        p_out = (cx + r * math.cos(a_out), cy + r * math.sin(a_out))
-        # the necks meet the eye radially
-        d_in = (-math.cos(a_in), -math.sin(a_in))
-        d_out = (math.cos(a_out), math.sin(a_out))
-        pts = _cubic(start, add(start, start_dir, k1), add(p_in, d_in, -0.6 * k1), p_in, 30)
-        n = 72
-        for i in range(1, n + 1):
-            a = a_in + (a_out - a_in) * i / n
-            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-        pts += _cubic(p_out, add(p_out, d_out, k2), add(end, end_dir, -0.6 * k2), end, 30)
-        return pts
-
-    def nick(side):
-        return [edge(0.5 - side * nick_w, side), edge(0.5, side, nick_d),
-                edge(0.5 + side * nick_w, side)]
-
-    def neg(a):
-        return -a[0], -a[1]
-
-    pts = [edge(0.0, 1)]
-    # outer edge with nick, lower eye (outer side), lower wing tip
-    pts += run(0.0, 0.5 - nick_w, 1)[:-1] + nick(1) + run(0.5 + nick_w, 1 - tj, 1)
-    t1 = T(1 - ts)
-    n1 = (-t1[1], t1[0])
-    arrive = (-n1[0] * math.cos(beta) - t1[0] * math.sin(beta),
-              -n1[1] * math.cos(beta) - t1[1] * math.sin(beta))
-    pts += eye(edge(1 - tj, 1), T(1 - tj), edge(1 - ts, 1), arrive, *lower)
-    pts += run(1 - ts, 1.0, 1)
-    # inner edge with nick, upper eye (inner side), back to the upper tip
-    pts += run(1.0, 0.5 + nick_w, -1)[:-1] + nick(-1) + run(0.5 - nick_w, tj, -1)
-    t1 = T(ts)
-    n1 = (-t1[1], t1[0])
-    arrive = (n1[0] * math.cos(beta) + t1[0] * math.sin(beta),
-              n1[1] * math.cos(beta) + t1[1] * math.sin(beta))
-    pts += eye(edge(tj, -1), neg(T(tj)), edge(ts, -1), arrive, *upper)
-    pts += run(ts, 0.0, -1)[:-1]
-
-    poly = Polygon(pts)
-    # slightly round the sharp wing tips, nicks and the wing roots so the
-    # laser does not burn the tips away
-    r = 0.003
-    poly = poly.buffer(-r, 16).buffer(2 * r, 16).buffer(-r, 16)
+    # drawing frame -> unit frame: u = y (down = towards the tail),
+    # v = -x (the hook of the upper ball points towards the neck)
+    _, y0, _, y1 = poly.bounds
+    k = 1.0 / (y1 - y0)
+    poly = Polygon([((y - y0) * k, -x * k) for x, y in poly.exterior.coords])
     assert poly.geom_type == "Polygon" and poly.is_valid and not poly.interiors
     return poly
 
@@ -209,8 +174,9 @@ optional fret marking template.
 * Sound holes (`soundhole_style`): `none`, `round` (one hole centred in the
   wider free area beside the neck), `two_round` (one on each side of the
   neck), `f_holes` (simple stylised approximation, length 2 x diameter),
-  `true_f_holes` (violin / archtop style f-holes with round eyes, pointed
-  wings and the two nicks, 3.5 x diameter long, upper eyes towards the neck)
+  `true_f_holes` (calligraphic violin / archtop style f-holes: one bold
+  S-stroke with a round ball at each end and two small spurs in the middle,
+  3.5 x diameter long, upper balls towards the neck)
   or `slots` (rounded slots, 1.6 x diameter long). `soundhole_diameter` is the size reference for
   all styles. Holes keep 5 mm away from the neck and the walls. **If they do
   not fit, an error is raised** (nothing is silently shrunk) - reduce the
@@ -270,7 +236,7 @@ of each joint. The pieces are stacked in a row below the box parts.
             help="how far the top plate overhangs the walls on every side in mm")
         add("--soundhole_style", action="store", type=str, default="two_round",
             choices=["none", "round", "two_round", "f_holes", "true_f_holes", "slots"],
-            help="style of the sound hole(s) in the top: f_holes = simple stylised f-holes, true_f_holes = violin style f-holes with eyes, wings and nicks")
+            help="style of the sound hole(s) in the top: f_holes = simple stylised f-holes, true_f_holes = calligraphic violin/archtop f-holes (S-stroke with end balls and middle spurs)")
         add("--soundhole_diameter", action="store", type=float, default=35.0,
             help="diameter of round sound holes in mm, size reference for the other styles (an error is raised if they do not fit)")
         add("--soundhole_position", action="store", type=float, default=0.3,
