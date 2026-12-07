@@ -14,6 +14,9 @@
 #   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 import math
+from functools import lru_cache
+
+from shapely.geometry import Polygon
 
 from boxes import *
 
@@ -21,6 +24,128 @@ from boxes import *
 HOLE_MARGIN = 5.0
 # Extra length of the fret template behind the last fret (mm)
 FRET_MARGIN = 10.0
+# Total length of a true_f_holes f-hole as a multiple of soundhole_diameter
+TRUE_F_LENGTH = 3.5
+
+
+def _cubic(p0, p1, p2, p3, n):
+    """n points of a cubic Bezier curve (without its start point)."""
+    pts = []
+    for i in range(1, n + 1):
+        t = i / n
+        s = 1 - t
+        a, b, c, d = s ** 3, 3 * s * s * t, 3 * s * t * t, t ** 3
+        pts.append((a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
+                    a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]))
+    return pts
+
+
+@lru_cache(maxsize=1)
+def true_f_outline():
+    """Outline of a violin style f-hole as one closed polygon.
+
+    Unit coordinates: u runs along the hole from the upper (headstock side)
+    end at about 0 to the lower end at about 1, v is across it, positive =
+    away from the neck. The polygon is not centred; use its bounds.
+
+    Construction (all curves are cubic Beziers, sampled into points):
+
+    * the stem is a lens around an S-shaped centre line, pointed at both ends
+      (the wing tips) and widest in the middle, where a small V-shaped nick
+      is cut into each side;
+    * the upper eye (closer to the neck) and the lower eye (away from the
+      neck) are circles joined to the stem by a narrow neck that peels off
+      the stem edge, leaving the pointed wooden "wing" between neck and stem
+      tip. Upper end: eye on the inner side; lower end: eye on the outer side.
+
+    The contour runs clockwise: outer stem edge from the upper tip to the
+    lower neck, around the lower eye, to the lower tip, inner stem edge back
+    to the upper neck, around the upper eye, back to the upper tip.
+    """
+    st = ((0.03, 0.018), (0.33, 0.12), (0.62, -0.08), (0.97, 0.03))
+    hmax, pw = 0.04, 0.9            # stem half width, end sharpness
+    tj, ts = 0.16, 0.09             # neck leaves / rejoins the stem at t
+    beta = math.radians(50)         # angle of the wooden wing tip
+    upper = ((0.05, -0.052), 0.038, 0.30)   # eye centre, radius, half angle
+    lower = ((0.95, 0.098), 0.045, 0.28)    # of the neck at the eye
+    k1, k2 = 0.065, 0.035           # Bezier handle lengths of the necks
+    nick_w, nick_d = 0.01, 0.014    # nick half width (in t) and depth
+
+    def C(t):
+        s = 1 - t
+        return tuple(s ** 3 * st[0][i] + 3 * s * s * t * st[1][i]
+                     + 3 * s * t * t * st[2][i] + t ** 3 * st[3][i] for i in (0, 1))
+
+    def T(t):
+        s = 1 - t
+        d = [3 * s * s * (st[1][i] - st[0][i]) + 6 * s * t * (st[2][i] - st[1][i])
+             + 3 * t * t * (st[3][i] - st[2][i]) for i in (0, 1)]
+        l = math.hypot(*d)
+        return d[0] / l, d[1] / l
+
+    def edge(t, side, extra=0.0):  # side +1 = outer, -1 = inner
+        (x, y), (tx, ty) = C(t), T(t)
+        w = (hmax * math.sin(math.pi * t) ** pw + extra) * side
+        return x - ty * w, y + tx * w
+
+    def run(t0, t1, side):
+        n = max(2, int(abs(t1 - t0) * 300))
+        return [edge(t0 + (t1 - t0) * i / n, side) for i in range(1, n + 1)]
+
+    def add(a, b, k=1.0):
+        return a[0] + k * b[0], a[1] + k * b[1]
+
+    def eye(start, start_dir, end, end_dir, centre, r, delta):
+        """Neck from the stem at start to the eye, clockwise round the eye
+        (the long way), neck back to the stem at end."""
+        cx, cy = centre
+        phi = math.atan2((start[1] + end[1]) / 2 - cy, (start[0] + end[0]) / 2 - cx)
+        a_in, a_out = phi - delta, phi + delta - 2 * math.pi
+        p_in = (cx + r * math.cos(a_in), cy + r * math.sin(a_in))
+        p_out = (cx + r * math.cos(a_out), cy + r * math.sin(a_out))
+        # the necks meet the eye radially
+        d_in = (-math.cos(a_in), -math.sin(a_in))
+        d_out = (math.cos(a_out), math.sin(a_out))
+        pts = _cubic(start, add(start, start_dir, k1), add(p_in, d_in, -0.6 * k1), p_in, 30)
+        n = 72
+        for i in range(1, n + 1):
+            a = a_in + (a_out - a_in) * i / n
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+        pts += _cubic(p_out, add(p_out, d_out, k2), add(end, end_dir, -0.6 * k2), end, 30)
+        return pts
+
+    def nick(side):
+        return [edge(0.5 - side * nick_w, side), edge(0.5, side, nick_d),
+                edge(0.5 + side * nick_w, side)]
+
+    def neg(a):
+        return -a[0], -a[1]
+
+    pts = [edge(0.0, 1)]
+    # outer edge with nick, lower eye (outer side), lower wing tip
+    pts += run(0.0, 0.5 - nick_w, 1)[:-1] + nick(1) + run(0.5 + nick_w, 1 - tj, 1)
+    t1 = T(1 - ts)
+    n1 = (-t1[1], t1[0])
+    arrive = (-n1[0] * math.cos(beta) - t1[0] * math.sin(beta),
+              -n1[1] * math.cos(beta) - t1[1] * math.sin(beta))
+    pts += eye(edge(1 - tj, 1), T(1 - tj), edge(1 - ts, 1), arrive, *lower)
+    pts += run(1 - ts, 1.0, 1)
+    # inner edge with nick, upper eye (inner side), back to the upper tip
+    pts += run(1.0, 0.5 + nick_w, -1)[:-1] + nick(-1) + run(0.5 - nick_w, tj, -1)
+    t1 = T(ts)
+    n1 = (-t1[1], t1[0])
+    arrive = (n1[0] * math.cos(beta) + t1[0] * math.sin(beta),
+              n1[1] * math.cos(beta) + t1[1] * math.sin(beta))
+    pts += eye(edge(tj, -1), neg(T(tj)), edge(ts, -1), arrive, *upper)
+    pts += run(ts, 0.0, -1)[:-1]
+
+    poly = Polygon(pts)
+    # slightly round the sharp wing tips, nicks and the wing roots so the
+    # laser does not burn the tips away
+    r = 0.003
+    poly = poly.buffer(-r, 16).buffer(2 * r, 16).buffer(-r, 16)
+    assert poly.geom_type == "Polygon" and poly.is_valid and not poly.interiors
+    return poly
 
 
 class NeckNotchEdge(edges.BaseEdge):
@@ -83,8 +208,10 @@ optional fret marking template.
 #### Top plate
 * Sound holes (`soundhole_style`): `none`, `round` (one hole centred in the
   wider free area beside the neck), `two_round` (one on each side of the
-  neck), `f_holes` (approximation, length 2 x diameter) or `slots` (rounded
-  slots, 1.6 x diameter long). `soundhole_diameter` is the size reference for
+  neck), `f_holes` (simple stylised approximation, length 2 x diameter),
+  `true_f_holes` (violin / archtop style f-holes with round eyes, pointed
+  wings and the two nicks, 3.5 x diameter long, upper eyes towards the neck)
+  or `slots` (rounded slots, 1.6 x diameter long). `soundhole_diameter` is the size reference for
   all styles. Holes keep 5 mm away from the neck and the walls. **If they do
   not fit, an error is raised** (nothing is silently shrunk) - reduce the
   diameter or change the position. Sound holes must not lie under the
@@ -142,8 +269,8 @@ of each joint. The pieces are stacked in a row below the box parts.
         add("--top_overhang", action="store", type=float, default=0.0,
             help="how far the top plate overhangs the walls on every side in mm")
         add("--soundhole_style", action="store", type=str, default="two_round",
-            choices=["none", "round", "two_round", "f_holes", "slots"],
-            help="style of the sound hole(s) in the top")
+            choices=["none", "round", "two_round", "f_holes", "true_f_holes", "slots"],
+            help="style of the sound hole(s) in the top: f_holes = simple stylised f-holes, true_f_holes = violin style f-holes with eyes, wings and nicks")
         add("--soundhole_diameter", action="store", type=float, default=35.0,
             help="diameter of round sound holes in mm, size reference for the other styles (an error is raised if they do not fit)")
         add("--soundhole_position", action="store", type=float, default=0.3,
@@ -256,6 +383,29 @@ of each joint. The pieces are stacked in a row below the box parts.
         # around the head end
         pts = left + cap(1.0, math.pi / 2) + right[::-1] + cap(0.0, -math.pi / 2)
         self._closed_path(pts)
+
+    def true_f_points(self, hole):
+        """Cut outline of a true_f_holes hole in inner box coordinates.
+
+        hole = ("true_f", X, w, ex, ey, side, scale). The outline is scaled,
+        centred on (X, w), mirrored for side = -1 (so the S curves the other
+        way and the upper eye still points at the neck) and shrunk by the
+        burn correction.
+        """
+        _, X, w, _, _, side, k = hole
+        poly = true_f_outline()
+        u0, v0, u1, v1 = poly.bounds
+        uc, vc = (u0 + u1) / 2, (v0 + v1) / 2
+        pts = [(X + (u - uc) * k, w + side * (v - vc) * k)
+               for u, v in poly.exterior.coords[:-1]]
+        poly = Polygon(pts)
+        if self.burn > 0:
+            poly = poly.buffer(-self.burn, 8)
+            if poly.geom_type != "Polygon" or poly.is_empty:
+                raise ValueError(
+                    "true_f_holes sound holes are too small for the burn "
+                    "correction. Increase soundhole_diameter.")
+        return list(poly.exterior.coords)[:-1]
 
     # ------------------------------------------------------------------
     # geometry
@@ -400,6 +550,14 @@ of each joint. The pieces are stacked in a row below the box parts.
             off = nw / 2 + m + half_w
             for s in (1, -1):
                 holes.append(("f", X, nc + s * off, L / 2 + self.f_eye_r, half_w, s, L))
+        elif style == "true_f_holes":
+            L = TRUE_F_LENGTH * D
+            u0, v0, u1, v1 = true_f_outline().bounds
+            k = L / (u1 - u0)
+            half_w = (v1 - v0) * k / 2
+            off = nw / 2 + m + half_w
+            for s in (1, -1):
+                holes.append(("true_f", X, nc + s * off, L / 2, half_w, s, k))
         for hole in holes:
             _, hx, hw_, ex, ey = hole[:5]
             if hx - ex < m or hx + ex > x - m or hw_ - ey < m or hw_ + ey > y - m:
@@ -439,6 +597,8 @@ of each joint. The pieces are stacked in a row below the box parts.
                 self.rectangularHole(px, py, 2 * hole[3], 2 * hole[4], r=hole[4])
             elif kind == "f":
                 self.f_hole(px, py, hole[6], hole[5])
+            elif kind == "true_f":
+                self._closed_path([(o + u, o + v) for u, v in self.true_f_points(hole)])
 
         H = y + 2 * o
         bx = o + self.bridge_x

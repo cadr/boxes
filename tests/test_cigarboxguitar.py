@@ -14,7 +14,9 @@ except ImportError:
     sys.path.append(Path(__file__).resolve().parent.parent.__str__())
     import boxes
 
-from boxes.generators.cigarboxguitar import CigarBoxGuitar
+from shapely.geometry import Polygon
+
+from boxes.generators.cigarboxguitar import CigarBoxGuitar, true_f_outline
 
 
 def build(*args: str):
@@ -33,6 +35,7 @@ def build(*args: str):
     ["--soundhole_style=round"],
     ["--soundhole_style=two_round"],
     ["--soundhole_style=f_holes"],
+    ["--soundhole_style=true_f_holes"],
     ["--soundhole_style=slots"],
     ["--outside=1"],
     ["--neck_offset=10"],
@@ -192,3 +195,107 @@ def test_default_sheet_fits_typical_bed():
     root = etree.fromstring(data)
     _, _, w, h = map(float, root.get("viewBox").split())
     assert w <= 600 and h <= 600
+
+
+# --- true_f_holes ---------------------------------------------------------
+
+TRUE_F_SIZES = [
+    [],
+    ["--burn=0"],
+    ["--x=300", "--y=220", "--soundhole_diameter=45"],
+    ["--x=180", "--y=150", "--soundhole_diameter=25", "--soundhole_position=0.35"],
+    ["--outside=1", "--neck_offset=8"],
+    ["--neck_width=88.9", "--neck_thickness=38.1", "--y=250"],
+    ["--top_overhang=5", "--burn=0.2"],
+]
+
+
+@pytest.mark.parametrize("args", TRUE_F_SIZES)
+def test_true_f_holes_render(args, capsys):
+    box, data = build("--soundhole_style=true_f_holes", *args)
+    etree.fromstring(data)
+    out, err = capsys.readouterr()
+    assert out == "" and err == ""
+    assert len(box.holes) == 2 and {h[5] for h in box.holes} == {1, -1}
+
+
+def test_true_f_unit_outline_is_one_valid_closed_path():
+    poly = true_f_outline()
+    assert poly.geom_type == "Polygon" and poly.is_valid
+    assert not poly.interiors
+    u0, v0, u1, v1 = poly.bounds
+    # long axis along u, slender
+    assert 3 < (u1 - u0) / (v1 - v0) < 6
+
+
+@pytest.mark.parametrize("args", TRUE_F_SIZES)
+def test_true_f_outlines_valid_and_clear_of_neck(args):
+    box, _ = build("--soundhole_style=true_f_holes", *args)
+    lo = box.neck_c - box.neck_width / 2
+    hi = box.neck_c + box.neck_width / 2
+    outlines = []
+    for hole in box.holes:
+        pts = box.true_f_points(hole)
+        poly = Polygon(pts)
+        assert poly.is_valid and not poly.interiors and poly.area > 0
+        # one closed outline: the drawn path returns to its start point
+        assert len(pts) > 100
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        # >= 5 mm away from the neck and from the walls
+        if hole[5] > 0:
+            assert min(ys) >= hi + 5 - 1e-6
+        else:
+            assert max(ys) <= lo - 5 + 1e-6
+        assert min(xs) >= 5 - 1e-6 and max(xs) <= box.ix - 5 + 1e-6
+        assert min(ys) >= 5 - 1e-6 and max(ys) <= box.iy - 5 + 1e-6
+        # long axis along the box length, about 3.5 x the diameter
+        assert max(xs) - min(xs) == pytest.approx(
+            3.5 * box.soundhole_diameter - 2 * box.burn, abs=0.5)
+        assert max(xs) - min(xs) > 3 * (max(ys) - min(ys))
+        outlines.append((hole, poly))
+    # the two holes mirror each other across the neck centre line
+    (h1, p1), (h2, p2) = outlines
+    mirrored = Polygon([(x, 2 * box.neck_c - y) for x, y in p1.exterior.coords])
+    assert mirrored.symmetric_difference(p2).area < 1e-6 * p2.area + 1e-6
+
+
+def test_true_f_outline_in_svg_is_a_single_closed_path():
+    _, data = build("--soundhole_style=true_f_holes", "--burn=0",
+                    "--fret_template=0", "--jack_hole=0", "--info_label=0",
+                    "--top_marks=none")
+    root = etree.fromstring(data)
+    long_paths = [p.get("d") for p in root.iter("{http://www.w3.org/2000/svg}path")
+                  if p.get("d").count("L") > 100]
+    assert len(long_paths) == 2
+    for d in long_paths:
+        assert d.count("M") == 1
+        assert set(re.findall(r"[A-Za-z]", d)) <= set("MLHVZ")
+        toks = re.findall(r"[MLHVZ]|-?\d+\.?\d*", d)
+        pts, i, x, y = [], 0, 0.0, 0.0
+        while i < len(toks):
+            c = toks[i]
+            if c in "ML":
+                x, y = float(toks[i + 1]), float(toks[i + 2]); i += 3
+            elif c == "H":
+                x = float(toks[i + 1]); i += 2
+            elif c == "V":
+                y = float(toks[i + 1]); i += 2
+            else:
+                i += 1
+                continue
+            pts.append((x, y))
+        assert pts[0] == pytest.approx(pts[-1], abs=1e-3)
+        assert Polygon(pts).is_valid
+
+
+@pytest.mark.parametrize("args, message", [
+    (["--x=100", "--y=60", "--h=30"], "true_f_holes sound holes .* do not fit"),
+    (["--y=110"], "do not fit"),
+    (["--soundhole_diameter=70"], "do not fit"),
+    (["--soundhole_position=0.65"], "overlaps the bridge line"),
+    (["--soundhole_diameter=5", "--burn=0.3"], "too small for the burn"),
+])
+def test_true_f_holes_errors(args, message):
+    with pytest.raises(ValueError, match=message):
+        build("--soundhole_style=true_f_holes", *args)
