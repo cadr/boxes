@@ -299,3 +299,190 @@ def test_true_f_outline_in_svg_is_a_single_closed_path():
 def test_true_f_holes_errors(args, message):
     with pytest.raises(ValueError, match=message):
         build("--soundhole_style=true_f_holes", *args)
+
+
+# ----------------------------------------------------------------------
+# top_joint=fingers: measure the mating of top plate and wall tops
+
+SVG = "{http://www.w3.org/2000/svg}"
+
+
+def _parts(svg: bytes):
+    """[(label, outline polyline)] for every part (burn=0 output: H/V/M/L only)."""
+    res = []
+    for g in etree.fromstring(svg).iter(SVG + "g"):
+        if not (g.get("id") or "").startswith("p-"):
+            continue
+        label = " ".join((t.text or "") for t in g.iter(SVG + "text"))
+        for p in g.iter(SVG + "path"):
+            if p.get("stroke") != "rgb(0,0,0)":
+                continue
+            toks = re.findall(r"[MHVLZ]|-?\d+\.\d+", p.get("d"))
+            x = y = 0.0
+            pts = []
+            i = 0
+            while i < len(toks):
+                c = toks[i]
+                if c in "ML":
+                    x, y = float(toks[i + 1]), float(toks[i + 2]); i += 3
+                elif c == "H":
+                    x = float(toks[i + 1]); i += 2
+                elif c == "V":
+                    y = float(toks[i + 1]); i += 2
+                else:
+                    i += 1
+                    continue
+                pts.append((x, y))
+            res.append((label, pts))
+            break
+    return res
+
+
+def _segs(pts, axis, level, origin, sign=1):
+    """Intervals of the outline lying on coordinate `level` of `axis`
+    (axis 1: horizontal segments y == level, measured along x).
+    Positions are converted to origin + sign * coordinate."""
+    out = []
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        if abs(a[axis] - level) < 1e-3 and abs(b[axis] - level) < 1e-3:
+            u, v = sorted(((a[1 - axis] - origin) * sign, (b[1 - axis] - origin) * sign))
+            if v - u > 1e-3:
+                out.append((round(u, 3), round(v, 3)))
+    return _merge(sorted(out))
+
+
+def _merge(iv):
+    out = []
+    for a, b in iv:
+        if out and abs(out[-1][1] - a) < 1e-3:
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+    return out
+
+
+def measure_finger_top(*args):
+    """Return measurements of a top_joint=fingers build (burn=0)."""
+    box, data = build("--burn=0", "--top_joint=fingers", *args)
+    t, x, y = box.thickness, box.ix, box.iy
+    P = _parts(data)
+    get = lambda key: [v for k, v in P if key in k]
+    top = get("Top (soundboard)")[0]
+    xs, ys = [q[0] for q in top], [q[1] for q in top]
+    X0, Y0 = min(xs) + t, max(ys) - t        # inner corner (svg y points down)
+    assert max(xs) - min(xs) == pytest.approx(x + 2 * t)
+    assert max(ys) - min(ys) == pytest.approx(y + 2 * t)
+    plate = {
+        # long edges: finger tips, measured along x from the headstock end
+        "long_hi": _segs(top, 1, min(ys), X0),
+        "long_lo": _segs(top, 1, max(ys), X0),
+        # end edges: tips + tab, measured as w (plan view, svg y flipped)
+        "head": _segs(top, 0, min(xs), Y0, -1),
+        "tail": _segs(top, 0, max(xs), Y0, -1),
+        "inner_origin": (X0, Y0),
+    }
+    walls = {}
+    for key in ("Side wall", "Headstock", "Tail end"):
+        for i, w in enumerate(get(key)):
+            wx, wy = [q[0] for q in w], [q[1] for q in w]
+            top_y, left = min(wy), min(wx) + t
+            slots = _segs(w, 1, top_y + t, left)
+            deep = [(a, b, yy) for a, b in zip(w, w[1:] + w[:1])
+                    for yy in [a[1]] if abs(a[1] - b[1]) < 1e-3
+                    and abs(b[0] - a[0]) > 2 * t
+                    and yy > top_y + t + 1e-3 and yy < top_y + 0.8 * (max(wy) - top_y)]
+            notch = None
+            if deep:
+                a, b, yy = max(deep, key=lambda d: abs(d[1][0] - d[0][0]))
+                u0, u1 = sorted((a[0] - left, b[0] - left))
+                notch = (round(u0, 3), round(u1, 3), round(yy - top_y, 3))
+            walls[f"{key} {i}"] = {"slots": slots, "notch": notch,
+                                   "height": max(wy) - top_y}
+    return box, plate, walls
+
+
+def _mirror(iv, length):
+    return sorted((round(length - b, 3), round(length - a, 3)) for a, b in iv)
+
+
+def _close(a, b):
+    return len(a) == len(b) and all(
+        abs(p - r) < 2e-3 and abs(q - s) < 2e-3 for (p, q), (r, s) in zip(a, b))
+
+
+@pytest.mark.parametrize("args", [
+    [], ["--neck_offset=10"], ["--neck_offset=-17", "--neck_drop=2"],
+    ["--tail_notch=0"], ["--outside=1"], ["--thickness=6"],
+    ["--thickness=6", "--neck_offset=12", "--tail_notch=0", "--outside=1"],
+])
+def test_finger_top_mates_with_walls(args):
+    box, plate, walls = measure_finger_top(*args)
+    t, x, y = box.thickness, box.ix, box.iy
+    nc, nwn = box.neck_c, box.notch_w
+    tab = (round(nc - nwn / 2, 3), round(nc + nwn / 2, 3))
+    # long edges of the plate == slots of both side walls
+    assert plate["long_hi"] and _close(plate["long_hi"], plate["long_lo"])
+    for k in ("Side wall 0", "Side wall 1"):
+        s = walls[k]["slots"]
+        assert _close(s, plate["long_hi"]) or _close(_mirror(s, x), plate["long_hi"])
+        assert walls[k]["notch"] is None
+    # end edges: plate tips (incl. the tab) == wall slots + notch, mapped to w
+    for key, edge, to_w in (("Headstock 0", "head", lambda iv: _mirror(iv, y)),
+                            ("Tail end 0", "tail", lambda iv: iv)):
+        if key.startswith("Tail") and not box.tail_notch:
+            assert walls[key]["notch"] is None
+            assert _close(to_w(walls[key]["slots"]), plate[edge])
+            assert tab not in plate[edge]
+            continue
+        n = walls[key]["notch"]
+        assert n is not None
+        width, depth = n[1] - n[0], n[2]
+        assert width == pytest.approx(box.notch_w, abs=1e-3)
+        assert depth == pytest.approx(t + box.neck_thickness + box.neck_drop
+                                      + box.neck_clearance, abs=1e-3)
+        expected = _merge(sorted(to_w(walls[key]["slots"] + [(n[0], n[1])])))
+        assert _close(expected, plate[edge])
+        assert any(_close([iv], [tab]) for iv in plate[edge])
+    # walls are one plate thickness taller than with a glued top
+    assert walls["Side wall 0"]["height"] == pytest.approx(box.ih + 2 * t
+                                                         if box.bottom else box.ih + t)
+
+
+def test_finger_top_features_relative_to_inner_box():
+    """Sound holes, bridge line and neck marks land at the same place
+    relative to the inner box for glued and finger jointed tops."""
+    def features(*args):
+        box, data = build("--burn=0", "--top_marks=all", *args)
+        g = [g for g in etree.fromstring(data).iter(SVG + "g")
+             if "Top (soundboard)" in " ".join(
+                 (t.text or "") for t in g.iter(SVG + "text"))][0]
+        outline = [pts for label, pts in _parts(etree.tostring(g))][0]
+        X0 = min(q[0] for q in outline) + box.thickness
+        Y0 = max(q[1] for q in outline) - box.thickness
+        res = []
+        for p in g.iter(SVG + "path"):
+            if p.get("stroke") in ("rgb(0,0,255)", "rgb(0,255,0)"):
+                nums = [float(v) for v in re.findall(r"-?\d+\.\d+", p.get("d"))]
+                # all of these paths use absolute M/L/C coordinates (x y pairs)
+                rel = tuple(round(v - (X0 if i % 2 == 0 else Y0), 2)
+                            for i, v in enumerate(nums))
+                res.append((p.get("stroke"), rel))
+        return sorted(res)
+    for extra in ([], ["--neck_offset=15", "--soundhole_style=round"],
+                  ["--soundhole_style=true_f_holes", "--neck_offset=-8"],
+                  ["--soundhole_style=slots", "--tail_notch=0"]):
+        glued = features(*extra)
+        fingers = features("--top_joint=fingers", *extra)
+        assert any(c == "rgb(0,0,255)" for c, _ in glued) or "none" in extra
+        assert glued == fingers
+
+
+def test_finger_top_errors_and_outside():
+    with pytest.raises(ValueError, match="top_overhang is not possible"):
+        build("--top_joint=fingers", "--top_overhang=3")
+    g, _ = build("--outside=1")
+    f, _ = build("--outside=1", "--top_joint=fingers")
+    # same inner box; with fingers the side walls span the full outer height
+    assert (g.ix, g.iy, g.ih) == (f.ix, f.iy, f.ih) == (224.0, 174.0, 69.0)
+    _, _, walls = measure_finger_top("--outside=1")
+    assert walls["Side wall 0"]["height"] == pytest.approx(75.0)

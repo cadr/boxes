@@ -19,8 +19,15 @@ optional fret marking template.
   are open at the top of both end walls. Notch width =
   `neck_width + 2*neck_clearance`, notch depth =
   `neck_thickness + neck_drop + neck_clearance`.
-* All walls have a flat top edge, the top plate is glued onto the walls and
-  onto the neck. It is larger than the tray by `top_overhang` on all sides.
+* `top_joint` = `glued` (default): all walls have a flat top edge, the top
+  plate is glued onto the walls and onto the neck. It is larger than the
+  tray by `top_overhang` on all sides. Cleaner look, allows an overhang.
+* `top_joint` = `fingers`: the top plate is finger jointed into all four
+  walls like the back. Over each neck notch the plate has a solid tab that
+  fills the top of the notch and rests on the neck, so the notch is one
+  plate thickness deeper (measured from the top edge of the wall). The parts
+  self-align during glue-up, but the finger ends show on the top and no
+  overhang is possible.
 * The end walls are drawn **as seen from the outside** (labels tell which is
   which). This matters only for `neck_offset != 0` and for the jack hole.
   A positive `neck_offset` moves the neck towards the upper edge of the top
@@ -66,7 +73,8 @@ of each joint. The pieces are stacked in a row below the box parts.
 2. Drop the neck into the notches; with `tail_notch` off the neck ends on a
    tail block inside the box.
 3. Mount the 1/4" jack in the tail wall hole before closing the box.
-4. Glue the top on the walls and the neck, aligning the etched neck marks.
+4. Glue the top on the walls and the neck, aligning the etched neck marks
+   (with `top_joint=fingers` the fingers and tabs locate it).
 
 
 
@@ -95,8 +103,15 @@ optional fret marking template.
   are open at the top of both end walls. Notch width =
   `neck_width + 2*neck_clearance`, notch depth =
   `neck_thickness + neck_drop + neck_clearance`.
-* All walls have a flat top edge, the top plate is glued onto the walls and
-  onto the neck. It is larger than the tray by `top_overhang` on all sides.
+* `top_joint` = `glued` (default): all walls have a flat top edge, the top
+  plate is glued onto the walls and onto the neck. It is larger than the
+  tray by `top_overhang` on all sides. Cleaner look, allows an overhang.
+* `top_joint` = `fingers`: the top plate is finger jointed into all four
+  walls like the back. Over each neck notch the plate has a solid tab that
+  fills the top of the notch and rests on the neck, so the notch is one
+  plate thickness deeper (measured from the top edge of the wall). The parts
+  self-align during glue-up, but the finger ends show on the top and no
+  overhang is possible.
 * The end walls are drawn **as seen from the outside** (labels tell which is
   which). This matters only for `neck_offset != 0` and for the jack hole.
   A positive `neck_offset` moves the neck towards the upper edge of the top
@@ -142,7 +157,8 @@ of each joint. The pieces are stacked in a row below the box parts.
 2. Drop the neck into the notches; with `tail_notch` off the neck ends on a
    tail block inside the box.
 3. Mount the 1/4" jack in the tail wall hole before closing the box.
-4. Glue the top on the walls and the neck, aligning the etched neck marks.
+4. Glue the top on the walls and the neck, aligning the etched neck marks
+   (with `top_joint=fingers` the fingers and tabs locate it).
 
 
 Created with Boxes.py (https://boxes.hackerspace-bamberg.de/)

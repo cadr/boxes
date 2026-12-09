@@ -143,6 +143,84 @@ class NeckNotchEdge(edges.BaseEdge):
         self.edge(rest, tabs=1)
 
 
+class FingerNotchEdge(edges.BaseEdge):
+    """Finger joint counterpart edge ('F') interrupted by an open U-notch.
+
+    Used for the top of the end walls with ``top_joint=fingers``: finger
+    slots for the top plate on both sides of the neck notch. The notch depth
+    is measured from the outer face (the edge's base line).
+    """
+
+    char = None
+    description = "Finger joint (counterpart) edge with an open notch"
+
+    def __init__(self, boxes, start, width, depth) -> None:
+        super().__init__(boxes, None)
+        self.start = start
+        self.width = width
+        self.depth = depth
+
+    def startWidth(self) -> float:
+        return self.edges["F"].startWidth()
+
+    def margin(self) -> float:
+        return self.edges["F"].margin()
+
+    def __call__(self, length, **kw):
+        rest = length - self.start - self.width
+        self.edges["F"](self.start)
+        self.corner(90)
+        self.edge(self.depth)
+        self.corner(-90)
+        self.edge(self.width)
+        self.corner(-90)
+        self.edge(self.depth)
+        self.corner(90)
+        self.edges["F"](rest)
+
+
+class FingerTabEdge(edges.BaseEdge):
+    """Finger joint edge ('f') interrupted by a solid tab.
+
+    Used for the end edges of the top plate with ``top_joint=fingers``: the
+    tab (``width`` wide, protruding one thickness) fills the top of the neck
+    notch in the end wall; the finger runs on both sides mate with
+    FingerNotchEdge segments of the same lengths.
+    """
+
+    char = None
+    description = "Finger joint edge with a solid tab"
+
+    def __init__(self, boxes, start, width) -> None:
+        super().__init__(boxes, None)
+        self.start = start
+        self.width = width
+
+    def startWidth(self) -> float:
+        return self.edges["f"].startWidth()
+
+    def margin(self) -> float:
+        return self.edges["f"].margin()
+
+    def __call__(self, length, **kw):
+        t = self.settings_thickness
+        rest = length - self.start - self.width
+        self.edges["f"](self.start)
+        # a right turn heads out of the part
+        self.corner(-90)
+        self.edge(t)
+        self.corner(90)
+        self.edge(self.width)
+        self.corner(90)
+        self.edge(t)
+        self.corner(-90)
+        self.edges["f"](rest)
+
+    @property
+    def settings_thickness(self):
+        return self.boxes.thickness
+
+
 class CigarBoxGuitar(Boxes):
     """Cigar Box Guitar body for a through-neck"""
 
@@ -163,8 +241,15 @@ optional fret marking template.
   are open at the top of both end walls. Notch width =
   `neck_width + 2*neck_clearance`, notch depth =
   `neck_thickness + neck_drop + neck_clearance`.
-* All walls have a flat top edge, the top plate is glued onto the walls and
-  onto the neck. It is larger than the tray by `top_overhang` on all sides.
+* `top_joint` = `glued` (default): all walls have a flat top edge, the top
+  plate is glued onto the walls and onto the neck. It is larger than the
+  tray by `top_overhang` on all sides. Cleaner look, allows an overhang.
+* `top_joint` = `fingers`: the top plate is finger jointed into all four
+  walls like the back. Over each neck notch the plate has a solid tab that
+  fills the top of the notch and rests on the neck, so the notch is one
+  plate thickness deeper (measured from the top edge of the wall). The parts
+  self-align during glue-up, but the finger ends show on the top and no
+  overhang is possible.
 * The end walls are drawn **as seen from the outside** (labels tell which is
   which). This matters only for `neck_offset != 0` and for the jack hole.
   A positive `neck_offset` moves the neck towards the upper edge of the top
@@ -210,7 +295,8 @@ of each joint. The pieces are stacked in a row below the box parts.
 2. Drop the neck into the notches; with `tail_notch` off the neck ends on a
    tail block inside the box.
 3. Mount the 1/4" jack in the tail wall hole before closing the box.
-4. Glue the top on the walls and the neck, aligning the etched neck marks.
+4. Glue the top on the walls and the neck, aligning the etched neck marks
+   (with `top_joint=fingers` the fingers and tabs locate it).
 """
 
     def __init__(self) -> None:
@@ -232,8 +318,11 @@ of each joint. The pieces are stacked in a row below the box parts.
             help="cut a notch into the tail wall too (off: neck ends on a tail block inside the box)")
         add("--bottom", action="store", type=boolarg, default=True,
             help="generate the back panel (off: walls get a plain bottom edge)")
+        add("--top_joint", action="store", type=str, default="glued",
+            choices=["glued", "fingers"],
+            help="how the top attaches: glued = flat on top of the walls (cleaner look, allows an overhang); fingers = finger jointed into the walls like the back (self-aligning, no overhang)")
         add("--top_overhang", action="store", type=float, default=0.0,
-            help="how far the top plate overhangs the walls on every side in mm")
+            help="how far the top plate overhangs the walls on every side in mm (glued top only)")
         add("--soundhole_style", action="store", type=str, default="two_round",
             choices=["none", "round", "two_round", "f_holes", "true_f_holes", "slots"],
             help="style of the sound hole(s) in the top: f_holes = simple stylised f-holes, true_f_holes = calligraphic violin/archtop f-holes (S-stroke with end balls and middle spurs)")
@@ -406,6 +495,11 @@ of each joint. The pieces are stacked in a row below the box parts.
             raise ValueError("max_strip_length must be greater than 0")
         if not 0 < self.soundhole_position < 1:
             raise ValueError("soundhole_position must be between 0 and 1 (exclusive)")
+        if self.top_joint == "fingers" and self.top_overhang > 0:
+            raise ValueError(
+                "top_overhang is not possible with top_joint=fingers: the top plate "
+                "is jointed into the walls. Set top_overhang to 0 or use "
+                "top_joint=glued.")
 
         if self.outside:
             x = self.adjustSize(x)
@@ -550,7 +644,11 @@ of each joint. The pieces are stacked in a row below the box parts.
 
     def top_cb(self):
         x, y, t = self.ix, self.iy, self.thickness
-        o = t + self.top_overhang
+        fingers = self.top_joint == "fingers"
+        # o: offset of the inner box corner from the callback origin. With
+        # fingers the plate is drawn at inner size (fingers protrude), so the
+        # callback origin already is the inner corner.
+        o = 0.0 if fingers else t + self.top_overhang
         W = x + 2 * o
         nc, nw = self.neck_c, self.neck_width
 
@@ -569,7 +667,9 @@ of each joint. The pieces are stacked in a row below the box parts.
         H = y + 2 * o
         bx = o + self.bridge_x
         neck_edges = (o + nc - nw / 2, o + nc + nw / 2)
-        if self.top_marks == "minimal":
+        if fingers:
+            self._top_marks_fingers(bx, neck_edges)
+        elif self.top_marks == "minimal":
             # short ticks at the plate edges only (mostly over the wall tops)
             tick = max(5.0, o + 3.0)
             self._etch_line(bx, 0, bx, tick)
@@ -587,6 +687,28 @@ of each joint. The pieces are stacked in a row below the box parts.
             for e in neck_edges:
                 self._etch_dashed(0, e, end, e, dash=3, gap=3)
             self._etch_dashed(0, o + nc, end, o + nc, dash=8, gap=4)
+
+    def _top_marks_fingers(self, bx, neck_edges):
+        """top_marks for a finger jointed top (inner coordinates)."""
+        x, y, t = self.ix, self.iy, self.thickness
+        nc, nw = self.neck_c, self.neck_width
+        tail_end = x + t if self.tail_notch else x
+        if self.top_marks == "minimal":
+            # bridge ticks just inside the finger joints of the long edges,
+            # neck edge ticks across the solid tabs over the notches
+            tick = 4.0
+            self._etch_line(bx, 0, bx, tick)
+            self._etch_line(bx, y - tick, bx, y)
+            for e in neck_edges:
+                self._etch_line(-t, e, tick, e)
+                if self.tail_notch:
+                    self._etch_line(x - tick, e, tail_end, e)
+        elif self.top_marks == "all":
+            half = nw / 2 + 15
+            self._etch_line(bx, max(0.0, nc - half), bx, min(y, nc + half))
+            for e in neck_edges:
+                self._etch_dashed(-t, e, tail_end, e, dash=3, gap=3)
+            self._etch_dashed(-t, nc, tail_end, nc, dash=8, gap=4)
 
     def bottom_cb(self):
         if not self.info_label:
@@ -687,16 +809,24 @@ of each joint. The pieces are stacked in a row below the box parts.
 
         # top edges of the end walls (drawn from right to left as seen from
         # outside, so the start of the notch is measured from the right)
+        fingers = self.top_joint == "fingers"
+
         def notch(uc):
+            if fingers:
+                # the top plate's thickness sits inside the wall height, the
+                # neck top stays flush with the underside of the top
+                return FingerNotchEdge(self, y - uc - self.notch_w / 2,
+                                       self.notch_w, self.notch_d + t)
             return NeckNotchEdge(self, y - uc - self.notch_w / 2,
                                  self.notch_w, self.notch_d)
 
         # outside views: headstock wall has the plan "w" axis pointing left,
         # tail wall has it pointing right
+        plain_top = "F" if fingers else "e"
         head_top = notch(y - self.neck_c)
-        tail_top = notch(self.neck_c) if self.tail_notch else "e"
+        tail_top = notch(self.neck_c) if self.tail_notch else plain_top
 
-        side_edges = [b, "F", "e", "F"]
+        side_edges = [b, "F", plain_top, "F"]
 
         # bottom: fret template pieces. They are packed in rows no wider than
         # the box parts above them (i.e. stacked when they do not fit side by
@@ -740,13 +870,27 @@ of each joint. The pieces are stacked in a row below the box parts.
         if x >= y:
             self.rectangularWall(x, h, side_edges, move="right only")
         else:
-            self.rectangularWall(y, h, [b, "f", "e", "f"], move="right only")
+            self.rectangularWall(y, h, [b, "f", plain_top, "f"], move="right only")
 
         # column 2: back and top
         with self.saved_context():
             if self.bottom:
                 self.rectangularWall(x, y, "ffff", callback=[self.bottom_cb],
                                      move="up", label="Back (outside)")
-            self.rectangularWall(W, H, "eeee", callback=[self.top_cb],
-                                 move="up", label="Top (soundboard)")
-        self.rectangularWall(W, H, "eeee", move="right only")
+            if fingers:
+                lo = self.neck_c - self.notch_w / 2
+                hi = self.neck_c + self.notch_w / 2
+                # edge 1 (tail end) runs along +w, edge 3 (headstock) along -w
+                tail_e = (FingerTabEdge(self, lo, self.notch_w)
+                          if self.tail_notch else "f")
+                head_e = FingerTabEdge(self, y - hi, self.notch_w)
+                self.rectangularWall(x, y, ["f", tail_e, "f", head_e],
+                                     callback=[self.top_cb], move="up",
+                                     label="Top (soundboard)")
+            else:
+                self.rectangularWall(W, H, "eeee", callback=[self.top_cb],
+                                     move="up", label="Top (soundboard)")
+        if fingers:
+            self.rectangularWall(x, y, "ffff", move="right only")
+        else:
+            self.rectangularWall(W, H, "eeee", move="right only")
