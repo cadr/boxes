@@ -45,6 +45,12 @@ optional fret marking template.
   not fit, an error is raised** (nothing is silently shrunk) - reduce the
   diameter or change the position. Sound holes must not lie under the
   bridge line either (error).
+* `soundhole_spread` moves paired holes (`two_round`, `f_holes`,
+  `true_f_holes`, `slots`) further away from the neck: each hole's lateral
+  offset grows by this value, the gap between them by twice the value.
+  Negative values are rejected (at 0 the holes already sit at the 5 mm neck
+  margin); holes pushed into the side walls raise an error. It is ignored
+  for the single `round` hole, which is already centred in the free area.
 * `top_marks` controls the etching on the (visible) top: `minimal` (default)
   etches only short ticks at the plate edges for the bridge saddle line and
   the neck edges, `all` etches the full bridge line plus the dashed neck
@@ -129,6 +135,12 @@ optional fret marking template.
   not fit, an error is raised** (nothing is silently shrunk) - reduce the
   diameter or change the position. Sound holes must not lie under the
   bridge line either (error).
+* `soundhole_spread` moves paired holes (`two_round`, `f_holes`,
+  `true_f_holes`, `slots`) further away from the neck: each hole's lateral
+  offset grows by this value, the gap between them by twice the value.
+  Negative values are rejected (at 0 the holes already sit at the 5 mm neck
+  margin); holes pushed into the side walls raise an error. It is ignored
+  for the single `round` hole, which is already centred in the free area.
 * `top_marks` controls the etching on the (visible) top: `minimal` (default)
   etches only short ticks at the plate edges for the bridge saddle line and
   the neck edges, `all` etches the full bridge line plus the dashed neck

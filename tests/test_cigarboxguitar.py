@@ -486,3 +486,55 @@ def test_finger_top_errors_and_outside():
     assert (g.ix, g.iy, g.ih) == (f.ix, f.iy, f.ih) == (224.0, 174.0, 69.0)
     _, _, walls = measure_finger_top("--outside=1")
     assert walls["Side wall 0"]["height"] == pytest.approx(75.0)
+
+
+# ----------------------------------------------------------------------
+# soundhole_spread
+
+PAIRED = ["two_round", "f_holes", "true_f_holes", "slots"]
+
+
+def _lateral(box):
+    return sorted(h[2] for h in box.holes)
+
+
+def test_spread_default_is_unchanged():
+    _, a = build()
+    _, b = build("--soundhole_spread=0")
+    # the command line is recorded in the metadata, so compare the drawing
+    paths = lambda d: re.findall(rb'<path d="[^"]*"', d)
+    assert paths(a) and paths(a) == paths(b)
+    ref = (Path(__file__).resolve().parent.parent / "examples" / "CigarBoxGuitar.svg")
+    assert paths(ref.read_bytes()) == paths(a)
+
+
+@pytest.mark.parametrize("style", PAIRED)
+@pytest.mark.parametrize("extra", [[], ["--neck_offset=-8"],
+                                   ["--top_joint=fingers"], ["--outside=1"]])
+def test_spread_increases_gap_by_twice_spread(style, extra):
+    base, _ = build(f"--soundhole_style={style}", "--y=230", *extra)
+    sp, data = build(f"--soundhole_style={style}", "--y=230",
+                     "--soundhole_spread=12.5", *extra)
+    (l0, h0), (l1, h1) = _lateral(base), _lateral(sp)
+    assert (h1 - l1) - (h0 - l0) == pytest.approx(25.0)
+    # symmetric about the (possibly offset) neck
+    assert (l1 + h1) / 2 == pytest.approx(sp.neck_c)
+    assert l0 - l1 == pytest.approx(12.5) and h1 - h0 == pytest.approx(12.5)
+    etree.fromstring(data)
+
+
+def test_spread_ignored_for_round():
+    a, _ = build("--soundhole_style=round")
+    b, _ = build("--soundhole_style=round", "--soundhole_spread=20")
+    assert a.holes == b.holes
+
+
+@pytest.mark.parametrize("style", PAIRED)
+def test_spread_into_wall_errors(style):
+    with pytest.raises(ValueError, match="soundhole_spread=60.0 mm run into the side walls"):
+        build(f"--soundhole_style={style}", "--soundhole_spread=60")
+
+
+def test_spread_negative_rejected():
+    with pytest.raises(ValueError, match="soundhole_spread must not be negative"):
+        build("--soundhole_spread=-1")

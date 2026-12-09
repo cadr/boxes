@@ -267,6 +267,12 @@ optional fret marking template.
   not fit, an error is raised** (nothing is silently shrunk) - reduce the
   diameter or change the position. Sound holes must not lie under the
   bridge line either (error).
+* `soundhole_spread` moves paired holes (`two_round`, `f_holes`,
+  `true_f_holes`, `slots`) further away from the neck: each hole's lateral
+  offset grows by this value, the gap between them by twice the value.
+  Negative values are rejected (at 0 the holes already sit at the 5 mm neck
+  margin); holes pushed into the side walls raise an error. It is ignored
+  for the single `round` hole, which is already centred in the free area.
 * `top_marks` controls the etching on the (visible) top: `minimal` (default)
   etches only short ticks at the plate edges for the bridge saddle line and
   the neck edges, `all` etches the full bridge line plus the dashed neck
@@ -330,6 +336,8 @@ of each joint. The pieces are stacked in a row below the box parts.
             help="diameter of round sound holes in mm, size reference for the other styles (an error is raised if they do not fit)")
         add("--soundhole_position", action="store", type=float, default=0.3,
             help="position of the sound hole centre as fraction of the inner length from the headstock end")
+        add("--soundhole_spread", action="store", type=float, default=0.0,
+            help="extra lateral distance in mm added to each hole of a pair (two_round, f_holes, true_f_holes, slots) on top of the 5 mm neck margin; the gap between the pair grows by twice this value. Must not be negative (the holes already sit at the minimum neck margin). Ignored for round and none")
         add("--bridge_position", action="store", type=float, default=0.0,
             help="distance of the bridge saddle line from the inner face of the tail wall in mm (0 = a quarter of the inner box length)")
         add("--scale_length", action="store", type=float, default=635.0,
@@ -472,7 +480,7 @@ of each joint. The pieces are stacked in a row below the box parts.
         for name in ("x", "y", "h", "thickness", "neck_width", "neck_thickness",
                      "neck_clearance", "neck_drop", "neck_offset",
                      "top_overhang", "bridge_position", "scale_length",
-                     "soundhole_diameter", "soundhole_position",
+                     "soundhole_diameter", "soundhole_position", "soundhole_spread",
                      "jack_diameter", "max_strip_length"):
             if not math.isfinite(getattr(self, name)):
                 raise ValueError(f"{name} must be a finite number")
@@ -481,7 +489,7 @@ of each joint. The pieces are stacked in a row below the box parts.
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be greater than 0")
         for name in ("neck_clearance", "neck_drop", "top_overhang",
-                     "bridge_position"):
+                     "bridge_position", "soundhole_spread"):
             if getattr(self, name) < 0:
                 raise ValueError(f"{name} must not be negative")
         if self.jack_hole and self.jack_diameter <= 0:
@@ -577,6 +585,8 @@ of each joint. The pieces are stacked in a row below the box parts.
         m = HOLE_MARGIN
         X = self.soundhole_position * x
         nc, nw = self.neck_c, self.neck_width
+        # extra lateral distance of paired holes (ignored for "round")
+        spread = self.soundhole_spread
         holes = []
         if style == "none":
             return holes
@@ -593,12 +603,12 @@ of each joint. The pieces are stacked in a row below the box parts.
             holes.append(("round", X, (a + b) / 2, r, r))
         elif style == "two_round":
             r = D / 2
-            off = nw / 2 + r + m
+            off = nw / 2 + r + m + spread
             for s in (1, -1):
                 holes.append(("round", X, nc + s * off, r, r))
         elif style == "slots":
             L, W = 1.6 * D, 0.4 * D
-            off = nw / 2 + m + W / 2
+            off = nw / 2 + m + W / 2 + spread
             for s in (1, -1):
                 holes.append(("slot", X, nc + s * off, L / 2, W / 2))
         elif style == "f_holes":
@@ -607,7 +617,7 @@ of each joint. The pieces are stacked in a row below the box parts.
             self.f_eye_r = 0.13 * D
             self.f_body_hw = 0.06 * D
             half_w = self.f_amplitude + self.f_eye_r
-            off = nw / 2 + m + half_w
+            off = nw / 2 + m + half_w + spread
             for s in (1, -1):
                 holes.append(("f", X, nc + s * off, L / 2 + self.f_eye_r, half_w, s, L))
         elif style == "true_f_holes":
@@ -615,12 +625,21 @@ of each joint. The pieces are stacked in a row below the box parts.
             u0, v0, u1, v1 = true_f_outline().bounds
             k = L / (u1 - u0)
             half_w = (v1 - v0) * k / 2
-            off = nw / 2 + m + half_w
+            off = nw / 2 + m + half_w + spread
             for s in (1, -1):
                 holes.append(("true_f", X, nc + s * off, L / 2, half_w, s, k))
         for hole in holes:
             _, hx, hw_, ex, ey = hole[:5]
             if hx - ex < m or hx + ex > x - m or hw_ - ey < m or hw_ + ey > y - m:
+                if spread and style != "round" and not (hx - ex < m or hx + ex > x - m):
+                    over = max(max(m - (h[2] - h[4]), (h[2] + h[4]) - (y - m))
+                               for h in holes)
+                    raise ValueError(
+                        f"{style} sound holes (size {D:.1f} mm) pushed out by "
+                        f"soundhole_spread={spread:.1f} mm run into the side walls "
+                        f"({m:.0f} mm margin). Reduce soundhole_spread (at most "
+                        f"{max(0.0, spread - over):.1f} mm fits here) or "
+                        f"soundhole_diameter.")
                 raise ValueError(
                     f"{style} sound holes (size {D:.1f} mm) do not fit between the neck "
                     f"and the walls with {m:.0f} mm margin at soundhole_position "
